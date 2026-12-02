@@ -1,0 +1,87 @@
+# Home Assistant: Werte der Therme aus dem EMS-ESP-Gateway (BBQKees E32 V2) lesen.
+# Wird in configuration.yaml eingefügt (Abschnitt "rest:"). Nur lesend – Home Assistant
+# kann über diesen Weg nichts an der Therme verstellen.
+#
+# In secrets.yaml:  emsesp_boiler_url: "http://<IP des Gateways>/api/boiler"
+# Ohne device_class, weil HA auf US-Einheiten steht und sonst in °F/psi umrechnen würde.
+# availability: Solange die Therme nicht angeschlossen ist, liefert /api/boiler 404 – die
+# Sensoren sind dann „nicht verfügbar“ statt fehlerhaft.
+# Die Feldnamen gelten für EMS-ESP 3.7 (Warmwasser verschachtelt unter "dhw");
+# ältere Versionen (ww…-Namen) werden mit abgedeckt. Vor dem Einbau einmal
+# http://<IP>/api/boiler im Browser öffnen und die Namen abgleichen.
+#
+# Die Entitäts-IDs (sensor.therme_…) werden von rest_command.heizung_ingest und der
+# Automation „Heizung – Gateway nicht erreichbar“ verwendet – Namen nicht ändern.
+
+rest:
+  - resource: !secret emsesp_boiler_url
+    scan_interval: 60
+    timeout: 15
+    sensor:
+      - name: Therme Vorlauf
+        unique_id: emsesp_boiler_curflowtemp
+        value_template: "{{ value_json.curflowtemp }}"
+        unit_of_measurement: "°C"
+        state_class: measurement
+        availability: "{{ value_json is mapping and value_json.curflowtemp is defined }}"
+      - name: Therme Rücklauf
+        unique_id: emsesp_boiler_rettemp
+        value_template: "{{ value_json.rettemp }}"
+        unit_of_measurement: "°C"
+        state_class: measurement
+        availability: "{{ value_json is mapping and value_json.rettemp is defined }}"
+      - name: Therme Soll-Vorlauf
+        unique_id: emsesp_boiler_selflowtemp
+        value_template: "{{ value_json.selflowtemp }}"
+        unit_of_measurement: "°C"
+        availability: "{{ value_json is mapping and value_json.selflowtemp is defined }}"
+      - name: Therme Warmwasser
+        unique_id: emsesp_boiler_dhw_curtemp
+        value_template: "{{ value_json.dhw.curtemp if value_json.dhw is defined else value_json.wwcurtemp }}"
+        unit_of_measurement: "°C"
+        state_class: measurement
+        availability: "{{ value_json is mapping and ((value_json.dhw is mapping and value_json.dhw.curtemp is defined) or value_json.wwcurtemp is defined) }}"
+      - name: Therme Warmwasser Soll
+        unique_id: emsesp_boiler_dhw_settemp
+        value_template: "{{ value_json.dhw.settemp if value_json.dhw is defined else value_json.wwsettemp }}"
+        unit_of_measurement: "°C"
+        availability: "{{ value_json is mapping and ((value_json.dhw is mapping and value_json.dhw.settemp is defined) or value_json.wwsettemp is defined) }}"
+      - name: Therme Brennerleistung
+        unique_id: emsesp_boiler_curburnpow
+        value_template: "{{ value_json.curburnpow }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+        availability: "{{ value_json is mapping and value_json.curburnpow is defined }}"
+      - name: Therme Anlagendruck
+        unique_id: emsesp_boiler_syspress
+        value_template: "{{ value_json.syspress }}"
+        unit_of_measurement: "bar"
+        state_class: measurement
+        availability: "{{ value_json is mapping and value_json.syspress is defined }}"
+      - name: Therme Außenfühler
+        unique_id: emsesp_boiler_outdoortemp
+        value_template: "{{ value_json.outdoortemp }}"
+        unit_of_measurement: "°C"
+        state_class: measurement
+        availability: "{{ value_json is mapping and value_json.outdoortemp is defined }}"
+      - name: Therme Servicecode
+        unique_id: emsesp_boiler_servicecode
+        value_template: "{{ value_json.servicecode }}"
+        availability: "{{ value_json is mapping and value_json.servicecode is defined }}"
+      - name: Therme Servicecode-Nummer
+        unique_id: emsesp_boiler_servicecodenumber
+        value_template: "{{ value_json.servicecodenumber }}"
+        availability: "{{ value_json is mapping and value_json.servicecodenumber is defined }}"
+    binary_sensor:
+      - name: Therme Brenner
+        unique_id: emsesp_boiler_burngas
+        value_template: "{{ value_json.burngas in [true, 1, 'on', 'true'] }}"
+        availability: "{{ value_json is mapping and value_json.burngas is defined }}"
+      - name: Therme Heizbetrieb
+        unique_id: emsesp_boiler_heatingactive
+        value_template: "{{ value_json.heatingactive in [true, 1, 'on', 'true'] }}"
+        availability: "{{ value_json is mapping and value_json.heatingactive is defined }}"
+      - name: Therme Warmwasserbetrieb
+        unique_id: emsesp_boiler_tapwateractive
+        value_template: "{{ value_json.tapwateractive in [true, 1, 'on', 'true'] }}"
+        availability: "{{ value_json is mapping and value_json.tapwateractive is defined }}"

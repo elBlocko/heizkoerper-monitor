@@ -11,17 +11,20 @@
   :root {
     --bg: #f4f2ee; --surface: #ffffff; --ink: #1d1c1a; --muted: #6b6760; --line: #e3dfd8;
     --warm: #d9541e; --warm-soft: #fbe6dc; --cold: #2f6fb0; --cold-soft: #dde9f6;
+    --kvl: #9b2c14; --krl: #b07d12; --ww: #1d8a78;
     --shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.04);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #141413; --surface: #1e1d1b; --ink: #ecebe7; --muted: #9a968e; --line: #2e2c29;
       --warm: #f07a45; --warm-soft: #3a2218; --cold: #6aa4e0; --cold-soft: #182635; --shadow: none;
+    --kvl: #ff9f80; --krl: #e3b448; --ww: #4fc6b2;
     }
   }
   :root[data-theme="dark"] {
     --bg: #141413; --surface: #1e1d1b; --ink: #ecebe7; --muted: #9a968e; --line: #2e2c29;
     --warm: #f07a45; --warm-soft: #3a2218; --cold: #6aa4e0; --cold-soft: #182635; --shadow: none;
+    --kvl: #ff9f80; --krl: #e3b448; --ww: #4fc6b2;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif; }
@@ -89,6 +92,15 @@
   .msg { font-size: 13px; margin-top: 10px; min-height: 1em; color: var(--muted); }
   .msg.bad { color: var(--warm); }
   .btn:disabled { opacity: .5; cursor: default; }
+  .boiler { margin-bottom: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile .v { font: 500 20px/1.3 "IBM Plex Mono", ui-monospace, monospace; }
+  .tile .s { font-size: 12px; color: var(--muted); min-height: 1.5em; }
+  .tile.bad { border-color: var(--warm); }
+  .tile.bad .s { color: var(--warm); }
+  .tiles.stale { opacity: .5; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -124,6 +136,15 @@
         <div><div class="k">Ø</div><div class="v" id="tAvg">–</div></div>
         <div><div class="k">Max</div><div class="v" id="tMax">–</div></div>
       </div>
+    </div>
+
+    <div class="panel boiler" id="boilerPanel" hidden>
+      <div class="panel-head">
+        <h2>Therme</h2>
+        <span class="meta" id="boilerState"></span>
+      </div>
+      <div class="tiles" id="boilerTiles"></div>
+      <div class="msg bad" id="boilerStale" hidden></div>
     </div>
 
     <div class="panel">
@@ -200,8 +221,74 @@
     const n = parseInt(m[1], 16);
     return `rgba(${n >> 16 & 255}, ${n >> 8 & 255}, ${n & 255}, ${a})`;
   }
-  const sensor = () => data.latest.sensors[0];
+  const sensor = () => data.latest.sensors.find((x) => x.id === "vorlauf") || data.latest.sensors[0];
   const OUT = "_aussen";
+  // Zusätzliche Werte aus dem EMS-Gateway der Therme (über Home Assistant)
+  const EXTRA = [
+    { id: "kessel_vl", name: "Kessel-Vorlauf", color: "--kvl" },
+    { id: "kessel_rl", name: "Kessel-Rücklauf", color: "--krl" },
+    { id: "warmwasser", name: "Warmwasser", color: "--ww", hidden: true },
+  ];
+  const extraName = (e) => data.latest.sensors.find((x) => x.id === e.id)?.name || e.name;
+  // Letzter bekannter Wert eines Sensors (aktuell oder aus dem Verlauf) mit Zeitpunkt
+  function lastVal(id) {
+    const cur = data.latest.sensors.find((x) => x.id === id);
+    if (cur) return { v: cur.temperature, ts: data.latest.ts };
+    for (let i = data.history.length - 1; i >= 0; i--) {
+      const v = data.history[i].values[id];
+      if (v != null) return { v, ts: data.history[i].ts };
+    }
+    return null;
+  }
+
+  // ---------- Therme ----------
+  const STALE_MS = 25 * 60e3; // zwei ausgefallene Sendeintervalle à 10 Min. plus Puffer
+  const CODES = { "-H": "Heizbetrieb", "=H": "Warmwasserbetrieb", "0H": "Betriebsbereit", "0A": "Taktsperre" };
+  const fmtN = (v, d = 1) => v.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+  function renderBoiler() {
+    const b = data.latest.boiler;
+    const vl = lastVal("kessel_vl"), rl = lastVal("kessel_rl"), ww = lastVal("warmwasser");
+    const seen = Math.max(b?.ts || 0, vl?.ts || 0, rl?.ts || 0, ww?.ts || 0);
+    $("boilerPanel").hidden = !seen;
+    if (!seen) return;
+    const stale = Date.now() - seen > STALE_MS;
+    const tiles = [];
+    const tile = (k, v, s, bad) => tiles.push({ k, v, s, bad });
+    if (vl) tile("Kessel-Vorlauf", fmtT(vl.v), b?.setflow != null ? `Soll ${fmtN(b.setflow, 0)} °C` : "");
+    if (rl) tile("Rücklauf", fmtT(rl.v), vl ? `Spreizung ${fmtN(vl.v - rl.v)} K` : "");
+    if (ww) tile("Warmwasser", fmtT(ww.v), b?.dhwset != null ? `Soll ${fmtN(b.dhwset, 0)} °C` : "");
+    if (b?.burner != null || b?.modulation != null) {
+      const on = b.burner ?? (b.modulation > 0);
+      tile("Brenner", on ? "an" : "aus", on && b.modulation != null ? `Leistung ${fmtN(b.modulation, 0)} %` : "");
+    }
+    if (b?.pressure != null) {
+      const low = b.pressure < 1.0, high = b.pressure > 2.5;
+      tile("Anlagendruck", fmtN(b.pressure) + " bar", low ? "zu niedrig – Wasser nachfüllen?" : high ? "ungewöhnlich hoch" : "in Ordnung", low || high);
+    }
+    if (b?.outdoor != null) tile("Außenfühler", fmtT(b.outdoor), "an der Therme");
+    if (b?.servicecode) {
+      const known = CODES[b.servicecode];
+      tile("Status", b.servicecode, known || (b.servicecode_no != null ? `Code ${b.servicecode_no}` : ""));
+    }
+    if (b?.message) tile("Meldung", "!", b.message, true);
+
+    const box = $("boilerTiles");
+    box.textContent = "";
+    box.classList.toggle("stale", stale);
+    for (const t of tiles) {
+      const el = document.createElement("div"); el.className = "tile" + (t.bad ? " bad" : "");
+      for (const [cls, txt] of [["k", t.k], ["v", t.v], ["s", t.s]]) {
+        const d = document.createElement("div"); d.className = cls; d.textContent = txt || ""; el.appendChild(d);
+      }
+      box.appendChild(el);
+    }
+    const mode = b?.dhw_active ? "macht Warmwasser" : b?.heating ? "heizt" : b?.burner === false ? "in Bereitschaft" : "";
+    $("boilerState").textContent = stale ? "" : mode;
+    $("boilerStale").hidden = !stale;
+    if (stale) $("boilerStale").textContent = "Keine Daten vom Gateway seit " +
+      new Date(seen).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + " – die Werte sind veraltet.";
+  }
 
   // ---------- Kopfbereich ----------
   function renderHero() {
@@ -244,15 +331,22 @@
 
     if (range === "day" || range === "week") {
       const cutoff = Date.now() - (range === "day" ? 1 : 7) * DAY;
-      const rows = data.history.filter((h) => h.ts >= cutoff && h.values[s.id] != null);
+      const ids = [s.id, ...EXTRA.map((e) => e.id)];
+      const rows = data.history.filter((h) => h.ts >= cutoff && ids.some((id) => h.values[id] != null));
       labels = rows.map((h) => range === "day"
         ? new Date(h.ts).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })
         : new Date(h.ts).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" }));
-      datasets.push({ label: s.name, data: rows.map((h) => h.values[s.id]), borderColor: warm, backgroundColor: warm,
+      datasets.push({ label: s.name, data: rows.map((h) => h.values[s.id] ?? null), borderColor: warm, backgroundColor: warm,
         borderWidth: 2, pointRadius: 0, tension: 0.3, spanGaps: true });
+      for (const e of EXTRA) {
+        if (e.id === s.id || !rows.some((h) => h.values[e.id] != null)) continue;
+        const c = css(e.color);
+        datasets.push({ label: extraName(e), data: rows.map((h) => h.values[e.id] ?? null), borderColor: c, backgroundColor: c,
+          borderWidth: 1.5, pointRadius: 0, tension: 0.3, spanGaps: true, hidden: !!e.hidden });
+      }
       if (rows.some((h) => h.values[OUT] != null)) datasets.push({ label: outName, data: rows.map((h) => h.values[OUT] ?? null),
         borderColor: cold, backgroundColor: cold, borderWidth: 1.5, pointRadius: 0, tension: 0.3, spanGaps: true });
-      const vals = rows.map((h) => h.values[s.id]);
+      const vals = rows.map((h) => h.values[s.id]).filter((v) => v != null);
       if (vals.length) summary = { avg: vals.reduce((a, b) => a + b, 0) / vals.length, min: Math.min(...vals), max: Math.max(...vals),
         below: thr != null ? Math.round(vals.filter((v) => v < thr).length / vals.length * 100) : null, belowUnit: "%" };
     } else {
@@ -272,6 +366,13 @@
         { label: "Tagesmittel", data: v.map((x) => x.avg), borderColor: warm, backgroundColor: warm, borderWidth: 2,
           pointRadius: range === "month" ? 2 : 0, tension: 0.3 },
       );
+      // Gateway-Werte: nur Tagesmittel als dünne Linie (Tage ohne Werte bleiben Lücken)
+      for (const e of EXTRA) {
+        if (e.id === s.id || !rows.some((d) => d.values[e.id])) continue;
+        const c = css(e.color);
+        datasets.push({ label: extraName(e) + " – Mittel", data: rows.map((d) => d.values[e.id]?.avg ?? null), borderColor: c, backgroundColor: c,
+          borderWidth: 1.5, pointRadius: 0, tension: 0.3, spanGaps: true, hidden: !!e.hidden });
+      }
       if (rows.some((d) => d.values[OUT])) datasets.push({ label: outName + " – Mittel", data: rows.map((d) => d.values[OUT]?.avg ?? null),
         borderColor: cold, backgroundColor: cold, borderWidth: 1.5, pointRadius: 0, tension: 0.3, spanGaps: true });
       if (v.length) summary = { avg: v.reduce((a, x) => a + x.avg, 0) / v.length, min: Math.min(...v.map((x) => x.min)), max: Math.max(...v.map((x) => x.max)),
@@ -320,7 +421,7 @@
     }
   }
 
-  function render() { renderHero(); renderChart(); }
+  function render() { renderHero(); renderBoiler(); renderChart(); }
 
   // ---------- E-Mail-Warnungen ----------
   async function alertsApi(method, body) {
